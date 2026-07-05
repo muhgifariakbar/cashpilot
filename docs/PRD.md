@@ -91,20 +91,28 @@ having to type anything twice.
    under Food, no reply spam beyond a short confirmation.
 2. As a user, I send a photo of a restaurant receipt and the bot extracts merchant,
    total, date, and category, asking me to confirm only if confidence is low.
-3. As a user, I say "coffee SGD 8.5" and the bot converts to my base currency using
-   the day's FX rate, storing both original and converted amounts.
-4. As a user, I say "change yesterday's coffee to 45k" and the record updates in both
+3. As a user splitting a bill with friends, I send a photo of the shared receipt and
+   the bot lists the items it detected so I can tap/select the ones that were mine —
+   or just type it out ("I had the salmon and one beer"). The bot pro-rates PPN/tax,
+   service charge, and any other bill-level fee proportionally across my selected
+   items, and logs only **my share** as my expense (not the table's full total).
+4. As a user on a foreign trip, every amount I enter in a foreign currency (an
+   explicit code like SGD/USD/JPY, or a recognizable symbol) is automatically
+   converted to my base currency using that day's exchange rate — whether it's one
+   coffee or a week of trip expenses — so I never do the math myself, and I can still
+   ask "how much did I spend on my Japan trip?" and get an answer in my base currency.
+5. As a user, I say "change yesterday's coffee to 45k" and the record updates in both
    Postgres and my Google Sheet, with no duplicate rows.
-5. As a user, once I've told the bot "FamilyMart is Grocery," every future FamilyMart
+6. As a user, once I've told the bot "FamilyMart is Grocery," every future FamilyMart
    transaction is auto-categorized as Grocery without me repeating myself.
-6. As a user, I ask "how much did I spend on coffee this month?" and get a
+7. As a user, I ask "how much did I spend on coffee this month?" and get a
    conversational answer computed from Postgres, not from re-reading the sheet.
-7. As a user, I open my Google Sheet whenever I want deeper analysis, build a pivot
+8. As a user, I open my Google Sheet whenever I want deeper analysis, build a pivot
    table or feed it into Looker Studio — the AI never needs to build me a dashboard.
-8. As a user, I connect Google once during onboarding and a spreadsheet is created for
+9. As a user, I connect Google once during onboarding and a spreadsheet is created for
    me automatically, pre-structured with the right tabs.
-9. As a new user with no history, I can create/rename/merge categories and the system
-   preserves historical integrity (renaming a category doesn't orphan old rows).
+10. As a new user with no history, I can create/rename/merge categories and the system
+    preserves historical integrity (renaming a category doesn't orphan old rows).
 
 ---
 
@@ -113,11 +121,28 @@ having to type anything twice.
 | Method | MVP? | Requirement |
 |---|---|---|
 | Free text | Yes | Parse natural language in ID/EN mixed usage ("Grab 78k", "Paid 2.5m rent"), support shorthand (`k`, `m`), implicit currency defaulting to user's base currency. |
-| Receipt image | Yes | OCR + LLM structuring; ask for confirmation below a confidence threshold rather than silently guessing. |
+| Receipt image | Yes | OCR + LLM structuring; ask for confirmation below a confidence threshold rather than silently guessing. Line-item detection (item name + price) is required, not optional, so the split-bill flow below has something to select from. |
 | Receipt PDF | Yes (Phase 2 of MVP, not launch-day-1) | Same pipeline as image after PDF→image/text extraction. |
 | Voice message | Future | Transcribe via Whisper-class STT, then reuse the text pipeline. Explicitly deferred — see §11. |
 
 Chat-based editing commands (see §7) are a first-class MVP requirement, not a nice-to-have — without them, a wrong OCR read or typo becomes unfixable without touching a database directly, which breaks the "never open the app" promise.
+
+**Split-bill on a shared receipt** (see §5, use case 3): after OCR extracts line items,
+subtotal, tax (PPN), and service charge, the bot presents the item list and lets the
+user either (a) select which items were theirs via a quick reply/inline-keyboard
+list, or (b) name the items in plain text. The system then:
+
+1. Sums the price of the user's selected items.
+2. Pro-rates tax and service charge onto that sum using the same rate the whole bill
+   was charged at (`user_subtotal / bill_subtotal × tax`, and same for service charge),
+   rather than asking the user to compute their own share.
+3. Logs only that pro-rated total as the user's expense — the rest of the receipt is
+   not recorded as the user's spending.
+
+This only requires the *paying/scanning* user to have a CashPilot account — their
+friends are free-text labels on the receipt, not users of the system. Whether we also
+need to track "who owes me how much" (a Splitwise-style debt ledger) is an open scope
+question — see §15.
 
 ---
 
@@ -194,12 +219,18 @@ answers are computed by querying Postgres directly, not by reading the spreadshe
 - WhatsApp channel (via Cloud API — see recommendation below)
 - CSV export
 - Confidence-based confirmation flow refinements
+- Split-bill on shared receipts (item selection/typing + pro-rated tax/service charge)
+  — deferred one notch past core MVP because it needs reliable line-item OCR first,
+  but it's a small data-model add (a `shared_with`/`is_split` flag and an
+  `original_bill_total` reference on the expense row), not a re-architecture.
 
 ### Future (architected for, not built now)
 - Voice message input (Whisper transcription)
 - Budget alerts, recurring expenses/income, savings goals
 - Bank/Open Banking sync, credit card sync
 - Family/shared workspaces, Business tier admin & RBAC
+- Debt/settlement ledger ("who owes whom") if split-bill grows beyond
+  self-tracking-only — see open question in §15
 - Public API access
 - Mobile/web app, offline mode
 - Tax reports, accounting exports
@@ -264,6 +295,15 @@ pricing viability).
    v1 requirement or fine to defer?
 4. **Multi-user household (e.g., couples sharing expenses):** is this in v1.1 scope or
    strictly Future/Business-tier?
+5. **Split-bill depth:** is logging only *your own* pro-rated share of a shared
+   receipt (self-tracking only) sufficient, or do you need CashPilot to also remember
+   "who owes me how much" per friend (a debt ledger) — the latter is a meaningfully
+   bigger feature (it implies naming/tracking recurring "friends" and settlement
+   status) and is proposed as Future rather than v1.1 unless you tell me otherwise.
+6. **Split-bill item selection UX:** for the "select which items were yours" flow, is
+   a Telegram inline-keyboard checklist (tap to toggle items) acceptable, or do you
+   want free-text-only ("I had the salmon and one beer") to keep the bot's first
+   version simpler?
 
 ---
 
