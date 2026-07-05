@@ -194,7 +194,8 @@ are looked up by `(currency, date)` not owned by any one row) and `webhook_event
 | is_split_bill | boolean, default false | |
 | original_bill_total | numeric(18,4), nullable | the full receipt total, when `is_split_bill` — for audit ("why is this $12.40 not $60") |
 | related_transaction_id | uuid FK → transactions, nullable | links a refund to its original expense |
-| status | enum(`active`,`voided`) | the only removal flag (see Decision C) — delete/undo update this in place on the same row, never a second row and never a separate `deleted_at` |
+| status | enum(`pending_confirmation`,`active`,`voided`) | the only removal/lifecycle flag (see Decision C, extended in EXPENSE_PROCESSING.md §1) — written as `pending_confirmation` at extraction time so a Redis TTL expiry is never data loss; delete/undo update this in place on the same row, never a second row and never a separate `deleted_at` |
+| confidence | numeric(4,3), nullable | blended extraction confidence (EXPENSE_PROCESSING.md §1); populated for extractions that went through confidence scoring |
 | created_at / updated_at | timestamptz | |
 
 Indexes: `(user_id, transaction_date desc)`, `(user_id, merchant_id)`,
@@ -204,7 +205,7 @@ Indexes: `(user_id, transaction_date desc)`, `(user_id, merchant_id)`,
 | Column | Type | Notes |
 |---|---|---|
 | id | uuid PK | |
-| normalized_name | text | e.g. `Starbucks` |
+| normalized_name | text, unique | e.g. `Starbucks` — the upsert target for merchant resolution (EXPENSE_PROCESSING.md §3), which is what makes the `ON CONFLICT` insert-or-append-alias pattern race-safe across concurrent users |
 | aliases | text[] | e.g. `{STARBUCKS #4521, Starbucks Coffee}` |
 | created_at | timestamptz | |
 

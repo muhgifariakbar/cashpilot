@@ -22,12 +22,15 @@ First phase producing runnable files rather than design docs:
   without duplicating the dependency list.
 - **`docker-compose.yml` combines all Celery queues into a single `worker` container**
   for local dev, via `-Q ai_extraction,ocr_processing,sheets_sync,fx_rate_refresh,
-  notifications` on one process. This deliberately does not mirror production: Phase
-  18 (Render) will run one worker **service** per queue, because queue depth — not
-  CPU — is each queue's actual scaling signal, and `ocr_processing` (slow, vision
-  calls) has a very different load profile than `sheets_sync` (frequent, fast). Local
-  compose optimizes for "run the whole stack with one command," not for
-  representative scaling behavior.
+  pending_confirmation_sweep,notifications` on one process (the
+  `pending_confirmation_sweep` queue, added by EXPENSE_PROCESSING.md §1 to fix a
+  Redis-TTL data-loss gap, runs the nudge/auto-expiry sweep for unconfirmed
+  transactions). This deliberately does not mirror production: Phase 18 (Render)
+  will run one worker **service** per queue, because queue depth — not CPU — is
+  each queue's actual scaling signal, and `ocr_processing` (slow, vision calls) has
+  a very different load profile than `sheets_sync` (frequent, fast). Local compose
+  optimizes for "run the whole stack with one command," not for representative
+  scaling behavior.
 - **`beat` is a separate service**, matching the design decision in TDD §9 that
   `fx_rate_refresh` is a cron-style job — Celery Beat must be a single instance
   (never scaled to N replicas) or the same schedule fires N times.

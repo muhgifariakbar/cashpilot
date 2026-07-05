@@ -262,6 +262,15 @@ seconds or N pending rows) using `spreadsheets.values.batchUpdate`, not one API 
 per single-cell change — this matters once a user has hundreds of transactions/month,
 and matters a lot at 10,000-user scale where per-call quota is a real constraint.
 
+**The row-identity verification reads (above) are batched too, not per-row.** A
+worker tick touching several rows in the same tab reads that tab's entire ID column
+**once** (`values.get` on the single column range) and checks every touched row
+against that one result, rather than issuing one verification read per row. This
+matters precisely because it's a per-project quota (300 read + 300 write/min,
+GOOGLE_INTEGRATION.md §4) shared across every user — a naive per-row verification
+read would double the API-call volume of every sync tick and become the actual
+bottleneck at 10,000 users, not the writes themselves.
+
 ---
 
 ## 8. Multi-Currency Storage
@@ -286,6 +295,11 @@ Sheets sync or vice versa:
 - `ocr_processing` — receipt image/PDF pipeline (slower, vision-tier)
 - `sheets_sync` — outbox consumer (§7)
 - `fx_rate_refresh` — scheduled daily job to pre-warm Redis/`exchange_rates` cache
+- `pending_confirmation_sweep` — scheduled job (every ~10 min is enough; the work
+  itself is timestamp-driven, not time-critical) that finds `transactions` still
+  `pending_confirmation` past 30 minutes and sends one nudge, and past 24 hours and
+  auto-voids them (EXPENSE_PROCESSING.md §1) — this queue didn't exist when that
+  fix was first written and is named here so it isn't scheduling-homeless
 - `notifications` — outbound bot replies, decoupled from the above so a Sheets API
   hiccup never delays the user's confirmation message
 

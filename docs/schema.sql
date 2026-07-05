@@ -12,7 +12,7 @@ create extension if not exists citext;
 
 create type transaction_type_enum as enum ('expense', 'income', 'transfer', 'refund');
 create type transaction_source_enum as enum ('text', 'receipt_image', 'receipt_pdf', 'voice', 'manual');
-create type transaction_status_enum as enum ('active', 'voided');
+create type transaction_status_enum as enum ('pending_confirmation', 'active', 'voided');
 create type google_connection_status_enum as enum ('active', 'revoked');
 create type merchant_mapping_source_enum as enum ('user_correction', 'ai_suggested');
 create type category_mapping_type_enum as enum ('merge');
@@ -149,7 +149,7 @@ create table category_mappings (
 
 create table merchants (
   id uuid primary key default gen_random_uuid(),
-  normalized_name text not null,
+  normalized_name text not null unique, -- upsert target for merchant resolution (EXPENSE_PROCESSING.md §3)
   aliases text[] not null default '{}',
   created_at timestamptz not null default now()
 );
@@ -213,7 +213,8 @@ create table transactions (
   is_split_bill boolean not null default false,
   original_bill_total numeric(18,4),
   related_transaction_id uuid references transactions(id),
-  status transaction_status_enum not null default 'active', -- sole removal flag; no deleted_at (DATABASE.md Decision C)
+  status transaction_status_enum not null default 'pending_confirmation', -- sole removal/lifecycle flag; no deleted_at (DATABASE.md Decision C)
+  confidence numeric(4,3), -- blended extraction confidence (EXPENSE_PROCESSING.md §1); populated for extractions that went through confidence scoring, stays on the row permanently; null only for transactions that never ran that pipeline (manual/API-created, or split-bill's own default)
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );

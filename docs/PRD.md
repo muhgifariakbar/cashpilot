@@ -122,7 +122,7 @@ having to type anything twice.
 |---|---|---|
 | Free text | Yes | Parse natural language in ID/EN mixed usage ("Grab 78k", "Paid 2.5m rent"), support shorthand (`k`, `m`), implicit currency defaulting to user's base currency. |
 | Receipt image | Yes | OCR + LLM structuring; ask for confirmation below a confidence threshold rather than silently guessing. Line-item detection (item name + price) is required, not optional, so the split-bill flow below has something to select from. |
-| Receipt PDF | Yes (Phase 2 of MVP, not launch-day-1) | Same pipeline as image after PDF→image/text extraction. |
+| Receipt PDF | Yes (Phase 2 of MVP, not launch-day-1) | Same OCR pipeline as an image — the OCR provider accepts PDF input directly, no separate conversion step (OCR_PIPELINE.md §1). |
 | Voice message | Future | Transcribe via Whisper-class STT, then reuse the text pipeline. Explicitly deferred — see §11. |
 
 Chat-based editing commands (see §7) are a first-class MVP requirement, not a nice-to-have — without them, a wrong OCR read or typo becomes unfixable without touching a database directly, which breaks the "never open the app" promise.

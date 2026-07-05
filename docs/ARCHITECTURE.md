@@ -103,19 +103,32 @@ ai_extraction worker
   3. Load user's merchant→category cache (Redis; fallback to Postgres on miss)
   4. Cheap-tier LLM call: classify intent=new_transaction + extract structured fields
   5. Compute blended confidence (OCR n/a here; LLM self-report + heuristic checks)
-  6a. Confidence ≥ threshold:
-        write transaction row + sync_outbox row in ONE Postgres transaction
+  6. Write the transaction row to Postgres IMMEDIATELY, regardless of confidence
+     (EXPENSE_PROCESSING.md §1 — this is what makes a Redis TTL expiry a delayed
+     follow-up at worst, never data loss):
+       status = 'pending_confirmation', confidence = blended score
+       Redis conversation-state key (short TTL) is written too, but only as a
+       FAST-PATH POINTER to this row's id — not the only copy of the data
+  7a. Confidence ≥ threshold:
+        same Postgres transaction also flips status → 'active' and writes the
+        sync_outbox(insert) row
         enqueue `notifications` task: "logged"
-  6b. Confidence < threshold:
-        store pending-confirmation state in Redis (short TTL, keyed by chat_id)
+  7b. Confidence < threshold:
+        status stays 'pending_confirmation'; no sync_outbox row yet (nothing
+        syncs to Sheets until the user confirms — EXPENSE_PROCESSING.md §1)
         enqueue `notifications` task: "confirm?"
+        (user's later reply flips status → active + writes sync_outbox, or → voided
+        on rejection; a 30-min silent gap gets one nudge, 24h silence auto-voids —
+        both per EXPENSE_PROCESSING.md §1, run by the pending_confirmation_sweep
+        service, DEPLOYMENT.md §1)
 
-sheets_sync worker (independent, polls sync_outbox)
-  7. Look up sheet_row_map for this transaction_id → not found → append row,
+sheets_sync worker (independent, polls sync_outbox — only ever sees rows for
+`active` transactions, since step 7b never writes one)
+  8. Look up sheet_row_map for this transaction_id → not found → append row,
      record new mapping; mark outbox row done
 
 notifications worker
-  8. Send Telegram reply (confirmation ask, or success ack)
+  9. Send Telegram reply (confirmation ask, or success ack)
 ```
 
 The user sees one reply; the sync to Sheets happens fully asynchronously and never
