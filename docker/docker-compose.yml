@@ -1,0 +1,77 @@
+# CashPilot local development stack.
+# NOTE: this combines all Celery queues into one `worker` container for local
+# simplicity. Production (Phase 18 — Render) runs one worker service PER queue
+# per ARCHITECTURE.md §6, since queue depth (not CPU) is the scaling signal and
+# ocr_processing/sheets_sync/etc. have different load profiles.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: cashpilot
+      POSTGRES_USER: cashpilot
+      POSTGRES_PASSWORD: cashpilot
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cashpilot"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.api
+    env_file:
+      - ../.env
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
+
+  worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.worker
+    env_file:
+      - ../.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: >
+      celery -A backend.workers.celery_app worker
+      -Q ai_extraction,ocr_processing,sheets_sync,fx_rate_refresh,notifications
+      --loglevel=info
+
+  beat:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.worker
+    env_file:
+      - ../.env
+    depends_on:
+      redis:
+        condition: service_healthy
+    command: celery -A backend.workers.celery_app beat --loglevel=info
+
+volumes:
+  postgres_data:
