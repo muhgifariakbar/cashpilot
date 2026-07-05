@@ -25,6 +25,13 @@ them and I'll adjust before Phase 3:
 | 5 | Split-bill debt ledger | MVP does **self-tracking only** — logs your pro-rated share, does not track "who owes you." No `debts`/`settlements` table now. | Additive later (see §6) |
 | 6 | Split-bill item-selection UX | Support **both**: Telegram inline-keyboard checklist (cheap to build, better UX) and free-text naming (required anyway, since it's the only option that will also work on WhatsApp later). | N/A, both are MVP |
 
+**Post-Phase-7 correction:** split-bill was promoted from v1.1 to MVP (PRD §11) after
+a review caught the scope inconsistent across docs. At the same time, the trigger
+condition is now explicit: the item-selection flow only starts when the user signals
+a split (a caption/command on the receipt), never automatically just because a
+receipt has multiple line items — §6 below reflects this, correcting an earlier draft
+that would have triggered it on every itemized receipt.
+
 ---
 
 ## 1. Language, Framework & Core Infra
@@ -154,15 +161,23 @@ model hallucinating a destructive action. Only `new_transaction` and
 
 **Split-bill flow (from PRD §5/§6):**
 1. Receipt image arrives → OCR + structuring → line items detected.
-2. Bot replies with an inline-keyboard item checklist **and** accepts a free-text
-   reply in the same turn (conversation state records "awaiting split-bill selection"
-   for this receipt).
-3. On selection (either path), `SplitBillService` computes:
+2. **Trigger check:** the split flow only starts if the message carries an explicit
+   split signal (a caption or accompanying command like "split this" / "split with
+   friends"). No signal → skip straight to the normal single-total confidence-gated
+   confirmation (§ this section, "Confidence-threshold mechanics" below), identical to
+   any other receipt. This is a deliberate correction from an earlier draft that
+   triggered the item checklist any time OCR detected multiple line items — which
+   would have interrupted a solo diner's receipt with an unwanted "which items were
+   yours?" prompt purely because a menu had more than one item on it.
+3. When triggered: bot replies with an inline-keyboard item checklist **and** accepts
+   a free-text reply in the same turn (conversation state records "awaiting
+   split-bill selection" for this receipt).
+4. On selection (either path), `SplitBillService` computes:
    `user_share = Σ(selected item prices)`
    `prorated_tax = user_share / bill_subtotal × bill_tax`
    `prorated_service = user_share / bill_subtotal × bill_service_charge`
    `final_amount = user_share + prorated_tax + prorated_service`
-4. Only `final_amount` is written as the user's expense, tagged with a reference to
+5. Only `final_amount` is written as the user's expense, tagged with a reference to
    the original OCR/receipt record (for audit — "why is this $12.40 and not the
    receipt's $60 total") but **no separate rows are created for the friends** (per
    §0 assumption 5).
@@ -183,27 +198,64 @@ confidence is not well-calibrated on its own.
 
 ```
 User mutation → single DB transaction:
-   1. Write/update the row in Postgres (expenses/income/transfers/categories/...)
+   1. Write/update the row in Postgres (transactions/categories/merchant_mappings/...)
    2. Write a row to `sync_outbox` (entity_type, entity_id, operation, payload, status=pending)
    → commit
 Celery worker (separate process, polls/consumes `sync_outbox`):
-   3. Look up `sheet_row_map` (postgres_id → sheet_tab + row_number)
-   4. If row exists → Sheets API update (batchUpdate) at that row
-      If not → append, then record the new mapping
-   5. Mark outbox row `status=done`; on failure, exponential-backoff retry, then dead-letter after N attempts
+   3. Look up `sheet_row_map` (postgres_id → sheet_tab + row_number) — a CACHED HINT,
+      not authoritative (see "Sheet row identity" below)
+   4. Verify the hint, correcting it first if the user has edited their own sheet
+   5. If a row is confirmed/found → Sheets API update (batchUpdate) at that row
+      If genuinely not found anywhere → append, then record the new mapping
+   6. Mark outbox row `status=done`; on failure, exponential-backoff retry, then dead-letter after N attempts
 ```
 
 This gives:
-- **No duplicate rows** — the `sheet_row_map` table is the single place that decides
-  insert-vs-update, never inferred from re-reading the sheet.
-- **Idempotency** — retries re-run the same outbox row against the same mapped
+- **No duplicate rows** — insert-vs-update is decided by the verified lookup in step
+  4, never assumed from a stale cache.
+- **Idempotency** — retries re-run the same outbox row against the same resolved
   location; replays are safe.
 - **Postgres-first guarantee** — if Sheets API is down, the user's data is already
   durably saved; sync just catches up later. This matches your requirement that
   Postgres is always the source of truth and Sheets is reporting-only.
-- **Undo** — implemented as: write a new mutation (a "reverse" of the last one) rather
-  than deleting audit history, so `AuditLogs`/outbox stay append-only and Sheets sync
-  uses the exact same update path as any other edit.
+- **One mutation model for edit/delete/undo** — corrected from an earlier draft that
+  described undo as writing a second "offsetting row," which directly contradicted
+  the actual sync mechanics below. There is exactly one mechanism: every mutation
+  (create, field edit, delete, undo) is applied as an **update in place** to the same
+  Postgres row and the same Sheet row for that transaction's entire lifetime.
+  - `transactions.status` (`active`/`voided`) is the only "is this counted" flag —
+    "delete my last expense" sets `status=voided` in place, it does not remove the
+    Postgres row or the Sheet row (the Sheet row's status column just changes to
+    reflect it, so a user auditing their own sheet can still see it happened).
+  - Every mutation also writes one `audit_logs` row (`previous_value`/`new_value`).
+  - "undo" reads the single most recent `audit_logs` entry for the user and applies
+    its inverse as another in-place update (undoing a delete → `status` back to
+    `active`; undoing a field edit → restore `previous_value`; undoing a create →
+    `status = voided`), and writes its own `audit_logs` row so the trail stays
+    append-only. Nothing is ever hard-deleted, and nothing ever creates a second row
+    for the same logical transaction.
+
+**Sheet row identity — the real fix, not just a caveat.** The PRD's trust model is
+"it's the user's own spreadsheet," which means they *will* sort, insert, or delete
+rows in it directly. A cached `row_number` alone goes stale the instant that happens,
+and blindly trusting it would silently overwrite the wrong row. The fix: every row
+CashPilot writes includes the Postgres `transaction_id` in a fixed column (already
+in the PRD's Sheets schema as `transaction_id` — this is exactly what it's for).
+Before every update, the worker reads that one cell at the cached `(sheet_tab,
+row_number)` and compares it to the expected `entity_id`:
+- **Match** (the common case) → proceed with the update at that row. One cheap read,
+  no scan, no behavior change from a naive implementation on the happy path.
+- **Mismatch** (user reordered/inserted rows) → fall back to scanning the ID column
+  for `entity_id`, update `sheet_row_map` with the corrected `row_number`, then
+  proceed.
+- **Not found anywhere** (user deleted the row manually) → treat it as gone, append a
+  fresh row, and repoint the mapping — self-healing instead of erroring forever or,
+  worse, silently writing into whatever row now happens to sit at the old number.
+
+`sheet_row_map` gains a `last_verified_at` column (Phase 4 schema, revise before
+Phase 20) to track how often drift actually happens in practice — useful both for
+debugging a user's "my sheet looks wrong" report and as a signal for whether a
+periodic full-reconciliation sweep is worth building later.
 
 Batch efficiency: Sheets API calls are batched per worker tick (e.g. every few
 seconds or N pending rows) using `spreadsheets.values.batchUpdate`, not one API call

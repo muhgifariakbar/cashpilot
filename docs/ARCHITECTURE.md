@@ -135,11 +135,14 @@ ocr_processing worker
      service charge, total, line items, provider confidence
   4. If provider confidence low → fallback call to a vision-capable LLM
   5. Merchant normalization + category classification (reuses ai_extraction logic)
-  6. If line items were detected (almost always for a receipt):
-        set conversation state "awaiting_split_selection" in Redis (TTL'd),
-        payload = parsed receipt
-        enqueue `notifications`: send item checklist (inline keyboard) AND accept
-        free-text reply in the same turn
+  6. Split-bill trigger check — did THIS message carry an explicit split signal
+     (a caption/command like "split this" sent along with the photo)?
+       NO  → skip straight to the normal confidence-check-then-write (identical to
+             Flow A from here), regardless of how many line items were detected.
+             This is the default path — most receipts.
+       YES → set conversation state "awaiting_split_selection" in Redis (TTL'd),
+             payload = parsed receipt; enqueue `notifications`: send item checklist
+             (inline keyboard) AND accept free-text reply in the same turn
 
 User responds (taps items, or types "I had the salmon and one beer")
   7. API Service enqueues `ai_extraction` task tagged split_bill_response
@@ -157,9 +160,11 @@ ai_extraction worker
 sheets_sync + notifications workers proceed exactly as in Flow A.
 ```
 
-If the user does **not** split the bill (no reply indicating multiple diners, or
-receipt has one line item), the flow short-circuits at step 6 straight into a normal
-confidence-check-then-write, identical to Flow A from that point on.
+The trigger check at step 6 is a deliberate correction: an earlier draft of this flow
+started the item-selection dialogue any time OCR detected more than one line item —
+which is nearly every receipt — meaning a solo diner would get an unwanted "which
+items were yours?" prompt on an ordinary dinner. Requiring an explicit signal makes
+split-bill an opt-in path the user reaches for on purpose, not a tax on every receipt.
 
 ---
 
@@ -175,11 +180,13 @@ ai_extraction worker
        - resolve "yesterday's coffee" → most recent txn matching
          category=Coffee within [yesterday 00:00, yesterday 23:59] for this user
        - if ambiguous (>1 match) → enqueue `notifications` asking user to disambiguate
-       - if resolved → update the row + write sync_outbox(update) + write AuditLog
-         (previous_value, new_value) in one Postgres transaction
+       - if resolved → update the row IN PLACE + write sync_outbox(update) + write
+         AuditLog (previous_value, new_value) in one Postgres transaction
 
 sheets_sync worker
-  4. Look up sheet_row_map → found → UPDATE that existing row (never append)
+  4. Look up sheet_row_map (cached hint) → verify against the sheet's own
+     transaction_id column (TDD §7 "Sheet row identity") → UPDATE that row in place
+     (never append, never delete — same Sheet row for this transaction's whole life)
 
 notifications worker
   5. Confirm the change back to the user
@@ -188,10 +195,21 @@ notifications worker
 ```
 User: "undo"
   1. UndoService reads the user's most recent AuditLog entry
-  2. Applies the inverse operation as a NEW mutation (never deletes audit history)
-  3. Writes its own sync_outbox row + its own AuditLog entry (marked as an undo)
-  4. sheets_sync updates the mapped row again; notifications confirms
+  2. Applies the inverse as ANOTHER IN-PLACE UPDATE to the same transaction row —
+     never a second/offsetting row (TDD §7's one mutation model: undoing a delete
+     flips `status` back to `active`, undoing a field edit restores `previous_value`,
+     undoing a create sets `status = voided`)
+  3. Writes its own sync_outbox(update) row + its own AuditLog entry (marked as an
+     undo) — AuditLog itself stays append-only even though the transaction row and
+     its Sheet row are both updated in place
+  4. sheets_sync updates the same mapped Sheet row again; notifications confirms
 ```
+
+`transactions.status` (`active`/`voided`) is the only "did this get removed" flag —
+there is no separate `deleted_at` on transactions creating a second, competing
+mechanism (see DATABASE.md). "Delete my last expense" and "undo" both resolve to the
+identical in-place-update path described above; the only difference is which
+AuditLog entry each one reads and which direction it flips `status`/fields.
 
 Destructive/mutating intents never touch a free-form LLM call that could hallucinate
 an unintended change — classification picks the intent, but the actual mutation logic

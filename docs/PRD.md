@@ -127,10 +127,16 @@ having to type anything twice.
 
 Chat-based editing commands (see §7) are a first-class MVP requirement, not a nice-to-have — without them, a wrong OCR read or typo becomes unfixable without touching a database directly, which breaks the "never open the app" promise.
 
-**Split-bill on a shared receipt** (see §5, use case 3): after OCR extracts line items,
-subtotal, tax (PPN), and service charge, the bot presents the item list and lets the
-user either (a) select which items were theirs via a quick reply/inline-keyboard
-list, or (b) name the items in plain text. The system then:
+**Split-bill on a shared receipt** (see §5, use case 3): triggers only on an
+**explicit split signal** — a caption/command accompanying the receipt (e.g. "split
+this", "split with friends") — never automatically just because a receipt happens to
+have multiple line items. A receipt sent with no such signal goes through the normal
+single-total confidence-gated confirmation (§ use case 2), same as any other receipt;
+otherwise every solo dinner with more than one menu item would get interrupted with an
+item checklist it doesn't need. Once triggered: OCR extracts line items, subtotal, tax
+(PPN), and service charge; the bot presents the item list and lets the user either
+(a) select which items were theirs via a quick reply/inline-keyboard list, or (b) name
+the items in plain text. The system then:
 
 1. Sums the price of the user's selected items.
 2. Pro-rates tax and service charge onto that sum using the same rate the whole bill
@@ -207,6 +213,13 @@ answers are computed by querying Postgres directly, not by reading the spreadshe
 - Telegram bot (see recommendation below)
 - Free-text expense/income/transfer parsing
 - Receipt image OCR
+- Split-bill on shared receipts (item selection/typing + pro-rated tax/service charge)
+  — promoted from v1.1 to MVP: it's a small data-model add (`is_split_bill` flag +
+  `original_bill_total` reference on the transaction row), not a re-architecture, and
+  it's core to the "eating out with friends" scenario this product is meant for. Only
+  triggers on an **explicit split signal** from the user (a caption/command on the
+  receipt, e.g. "split this") — a solo receipt with no such signal goes through the
+  normal single-total confirmation flow, it does not get an item checklist by default.
 - Google OAuth + auto-provisioned Google Sheet
 - Postgres source of truth + queued Sheets sync
 - Merchant learning, editable categories
@@ -219,10 +232,6 @@ answers are computed by querying Postgres directly, not by reading the spreadshe
 - WhatsApp channel (via Cloud API — see recommendation below)
 - CSV export
 - Confidence-based confirmation flow refinements
-- Split-bill on shared receipts (item selection/typing + pro-rated tax/service charge)
-  — deferred one notch past core MVP because it needs reliable line-item OCR first,
-  but it's a small data-model add (a `shared_with`/`is_split` flag and an
-  `original_bill_total` reference on the expense row), not a re-architecture.
 
 ### Future (architected for, not built now)
 - Voice message input (Whisper transcription)

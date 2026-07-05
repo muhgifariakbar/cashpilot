@@ -27,6 +27,7 @@ create type webhook_status_enum as enum ('received', 'processed', 'duplicate', '
 create type audit_source_enum as enum ('user_command', 'system', 'undo');
 create type subscription_status_enum as enum ('active', 'canceled', 'past_due');
 create type plan_code_enum as enum ('free', 'pro', 'business');
+create type api_key_status_enum as enum ('active', 'revoked');
 
 -- ============================================================================
 -- PLANS (no dependencies)
@@ -102,6 +103,20 @@ create table google_connections (
   status google_connection_status_enum not null default 'active',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
+);
+
+-- Phase 8 addendum — additive, no change to anything above
+create table api_keys (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid references users(id),
+  organization_id uuid references organizations(id),
+  key_hash text not null,              -- sha256 of the plaintext key; shown once, never stored
+  key_prefix text not null,            -- e.g. cp_live_a1b2c3d4, for display only
+  name text,
+  status api_key_status_enum not null default 'active',
+  last_used_at timestamptz,
+  created_at timestamptz not null default now(),
+  revoked_at timestamptz
 );
 
 -- ============================================================================
@@ -198,16 +213,15 @@ create table transactions (
   is_split_bill boolean not null default false,
   original_bill_total numeric(18,4),
   related_transaction_id uuid references transactions(id),
-  status transaction_status_enum not null default 'active',
+  status transaction_status_enum not null default 'active', -- sole removal flag; no deleted_at (DATABASE.md Decision C)
   created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  deleted_at timestamptz
+  updated_at timestamptz not null default now()
 );
 
 create index idx_transactions_user_date on transactions (user_id, transaction_date desc);
 create index idx_transactions_user_merchant on transactions (user_id, merchant_id);
 create index idx_transactions_user_category on transactions (user_id, category_id);
-create index idx_transactions_active on transactions (user_id) where deleted_at is null;
+create index idx_transactions_active on transactions (user_id) where status = 'active';
 
 -- ============================================================================
 -- EXCHANGE RATES
@@ -251,7 +265,8 @@ create table sheet_row_map (
   entity_id uuid not null,
   spreadsheet_id text not null,
   sheet_tab_name text not null,
-  row_number int not null,
+  row_number int not null, -- cached hint, verified against the sheet's own ID column before writes (TDD §7)
+  last_verified_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique (user_id, entity_type, entity_id)

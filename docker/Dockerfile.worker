@@ -1,0 +1,13 @@
+# CashPilot Celery worker/beat image — one image, queue selected at runtime
+# via the `command:` override in docker-compose.yml / the hosting platform's
+# service definition (TDD §9, ARCHITECTURE.md §6: each queue scales independently).
+FROM python:3.12-slim
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY backend/ backend/
+
+CMD ["celery", "-A", "backend.workers.celery_app", "worker", "--loglevel=info"]

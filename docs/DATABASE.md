@@ -39,6 +39,20 @@ called Coffee" stays answerable without keeping a dead category floating around 
 selectable option. This satisfies "editable without breaking historical integrity" as
 *referential correctness + an audit trail*, not literal immutability of past labels.
 
+**Decision C (post-Phase-7 correction) — `transactions` has no `deleted_at`; `status`
+is the only removal flag, and every mutation updates in place.** An earlier draft of
+this schema gave `transactions` both a `status` enum (`active`/`voided`) *and* a
+`deleted_at` timestamp, while the TDD separately described undo as writing a new
+"offsetting row" — two competing soft-delete mechanisms plus a contradiction with how
+Sheets sync actually works (ARCHITECTURE.md Flow C updates the existing mapped row,
+it doesn't append one). This revision removes `deleted_at` from `transactions`
+entirely: `status` (`active`/`voided`) is the single source of truth for whether a
+transaction counts, every mutation (create, edit, delete, undo) applies to the same
+row, and `audit_logs` — not a second transaction row — is what stays append-only. See
+TDD §7 and ARCHITECTURE.md §4 for the full mutation model. (`deleted_at` is kept on
+`categories`, `users`, and `google_connections`, where "soft-deleted/archived" is a
+genuinely different concept from "voided" and there's no competing status enum.)
+
 ---
 
 ## 1. Entity-Relationship Diagram
@@ -59,10 +73,12 @@ erDiagram
     USERS ||--o{ AI_REQUESTS : triggers
     USERS ||--o{ SYNC_OUTBOX : queues
     USERS ||--o{ SHEET_ROW_MAP : maps
+    USERS ||--o{ API_KEYS : "issues (Business tier)"
     USERS }o--|| ORGANIZATIONS : "belongs to (nullable, future)"
     USERS }o--|| PLANS : "current plan"
 
     ORGANIZATIONS ||--o{ SUBSCRIPTIONS : "billed via (future)"
+    ORGANIZATIONS ||--o{ API_KEYS : "issues (Business tier)"
 
     TRANSACTIONS }o--|| CATEGORIES : "categorized as"
     TRANSACTIONS }o--o| MERCHANTS : "matched to"
@@ -122,11 +138,24 @@ are looked up by `(currency, date)` not owned by any one row) and `webhook_event
 | id | uuid PK | |
 | user_id | uuid FK → users | |
 | provider | text | `google` for now |
-| access_token_encrypted | bytea | encrypted at rest (TDD §11) |
+| access_token_encrypted | bytea | Fernet-encrypted at rest (AUTHENTICATION.md §5) |
 | refresh_token_encrypted | bytea | |
 | scope | text | |
 | expires_at | timestamptz | |
 | created_at / updated_at | timestamptz | |
+
+### `api_keys` *(Phase 8 addendum — additive, doesn't touch anything above)*
+| Column | Type | Notes |
+|---|---|---|
+| id | uuid PK | |
+| user_id | uuid FK → users, nullable | individual Business-tier key |
+| organization_id | uuid FK → organizations, nullable | org-scoped key |
+| key_hash | text | SHA-256 of the actual key; plaintext shown once at creation, never stored |
+| key_prefix | text | e.g. `cp_live_a1b2c3d4`, for display in a key-management list |
+| name | text | user-given label |
+| status | enum(`active`,`revoked`) | |
+| last_used_at | timestamptz, nullable | |
+| created_at / revoked_at | timestamptz | |
 
 ### `google_connections`
 | Column | Type | Notes |
@@ -165,11 +194,11 @@ are looked up by `(currency, date)` not owned by any one row) and `webhook_event
 | is_split_bill | boolean, default false | |
 | original_bill_total | numeric(18,4), nullable | the full receipt total, when `is_split_bill` — for audit ("why is this $12.40 not $60") |
 | related_transaction_id | uuid FK → transactions, nullable | links a refund to its original expense |
-| status | enum(`active`,`voided`) | undo (TDD §6) voids via a new offsetting row, not deletion |
-| created_at / updated_at / deleted_at | timestamptz | |
+| status | enum(`active`,`voided`) | the only removal flag (see Decision C) — delete/undo update this in place on the same row, never a second row and never a separate `deleted_at` |
+| created_at / updated_at | timestamptz | |
 
 Indexes: `(user_id, transaction_date desc)`, `(user_id, merchant_id)`,
-`(user_id, category_id)`, partial index `WHERE deleted_at IS NULL`.
+`(user_id, category_id)`, partial index `WHERE status = 'active'`.
 
 ### `merchants` *(global normalization dictionary — no category here, see below)*
 | Column | Type | Notes |
@@ -238,7 +267,7 @@ Indexes: `(user_id, transaction_date desc)`, `(user_id, merchant_id)`,
 | created_at / updated_at | timestamptz | |
 | | | index on `(status, created_at)` for worker polling |
 
-### `sheet_row_map` *(TDD §7 — prevents duplicate rows)*
+### `sheet_row_map` *(TDD §7 — a verified cache, not an authoritative source)*
 | Column | Type | Notes |
 |---|---|---|
 | id | uuid PK | |
@@ -247,9 +276,15 @@ Indexes: `(user_id, transaction_date desc)`, `(user_id, merchant_id)`,
 | entity_id | uuid | |
 | spreadsheet_id | text | |
 | sheet_tab_name | text | |
-| row_number | int | |
+| row_number | int | a **hint** — verified against the sheet's own ID column before every write (TDD §7 "Sheet row identity"), corrected on mismatch, never trusted blindly |
+| last_verified_at | timestamptz | when the hint was last confirmed correct against the live sheet — a stale value here is the signal that reconciliation is running hot for a user |
 | created_at / updated_at | timestamptz | |
 | | | unique `(user_id, entity_type, entity_id)` |
+
+This table exists because the user owns and can freely edit their own spreadsheet
+(sort, insert, delete rows) — `row_number` alone would go stale the moment they do.
+Every row CashPilot writes carries its own `entity_id` in a fixed column, which is
+what makes the row still findable after the user rearranges things around it.
 
 ### `ocr_results`
 | Column | Type | Notes |
