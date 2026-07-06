@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import date
+from decimal import Decimal
 from uuid import UUID
 
 from backend.domain.entities.category import Category
@@ -27,7 +28,7 @@ class TransactionRepository(ABC):
 
     @abstractmethod
     async def find_possible_duplicate(
-        self, user_id: UUID, amount_original: object, merchant_id: UUID | None, within_minutes: int
+        self, user_id: UUID, amount_original: Decimal, merchant_id: UUID | None, within_minutes: int
     ) -> Transaction | None: ...
 
     @abstractmethod
@@ -83,3 +84,44 @@ class UserRepository(ABC):
 
     @abstractmethod
     async def update(self, user: User) -> User: ...
+
+
+class OutboxRepository(ABC):
+    """TDD §7 — queues sync intent; sheet_row_map is a verified cache, never
+    trusted blindly (TDD §7 "Sheet row identity")."""
+
+    @abstractmethod
+    async def enqueue(
+        self, user_id: UUID, entity_type: str, entity_id: UUID, operation: str, payload: dict
+    ) -> None: ...
+
+    @abstractmethod
+    async def get_row_map(self, user_id: UUID, entity_type: str, entity_id: UUID) -> dict | None: ...
+
+    @abstractmethod
+    async def upsert_row_map(
+        self,
+        user_id: UUID,
+        entity_type: str,
+        entity_id: UUID,
+        spreadsheet_id: str,
+        sheet_tab_name: str,
+        row_number: int,
+    ) -> None: ...
+
+
+class AuditLogRepository(ABC):
+    @abstractmethod
+    async def record(
+        self,
+        user_id: UUID,
+        entity_type: str,
+        entity_id: UUID,
+        action: str,
+        previous_value: dict | None,
+        new_value: dict | None,
+        source: str = "user_command",
+    ) -> None: ...
+
+    @abstractmethod
+    async def most_recent(self, user_id: UUID) -> dict | None: ...
