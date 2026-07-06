@@ -49,11 +49,15 @@ First phase producing runnable files rather than design docs:
 
 ## 2. Expected state right now
 
-Running `docker compose -f docker/docker-compose.yml up` **will fail** at the
-`api`/`worker` build step today — `backend/main.py` and the rest of the package from
-FOLDER_STRUCTURE.md don't exist yet; that's Phase 20. `postgres` and `redis` will
-come up healthy on their own if you want to sanity-check those two in isolation now.
-This phase exists so that infra, dependency versions, and environment variables are
+**Updated as of Phase 20's first commits:** `backend/main.py` now exists and boots —
+the domain layer, SQLAlchemy models (verified to compile cleanly against the
+PostgreSQL dialect), config, structured logging, and a minimal FastAPI app with
+`/healthz` are in place, so `api` should build and serve traffic. What's still
+missing: Alembic migrations (the models exist but nothing has created the actual
+tables yet), the `worker` image's Celery app/tasks, and every route beyond
+`/healthz` — those land in subsequent Phase 20 commits. `postgres` and `redis` come
+up healthy standalone. This phase exists so that infra, dependency versions, and
+environment variables are
 already decided and reviewable before any application code is written — not to be
 runnable standalone yet.
 
