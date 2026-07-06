@@ -59,7 +59,7 @@ services:
         condition: service_healthy
     command: >
       celery -A backend.workers.celery_app worker
-      -Q ai_extraction,ocr_processing,sheets_sync,fx_rate_refresh,notifications
+      -Q ai_extraction,ocr_processing,sheets_sync,fx_rate_refresh,pending_confirmation_sweep,notifications
       --loglevel=info
 
   beat:

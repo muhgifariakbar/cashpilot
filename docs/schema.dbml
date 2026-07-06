@@ -28,6 +28,7 @@ Enum transaction_source_enum {
 }
 
 Enum transaction_status_enum {
+  pending_confirmation
   active
   voided
 }
@@ -238,7 +239,7 @@ Table category_mappings {
 
 Table merchants {
   id uuid [pk, default: `gen_random_uuid()`]
-  normalized_name varchar [not null, note: 'e.g. "Starbucks"']
+  normalized_name varchar [not null, unique, note: 'e.g. "Starbucks" — upsert target for merchant resolution (EXPENSE_PROCESSING.md §3)']
   aliases varchar[] [not null, default: '{}', note: 'e.g. {STARBUCKS #4521, Starbucks Coffee}']
   created_at timestamp [not null, default: `now()`]
 
@@ -307,7 +308,8 @@ Table transactions {
   is_split_bill boolean [not null, default: false]
   original_bill_total decimal(18,4) [note: 'full receipt total when is_split_bill']
   related_transaction_id uuid [ref: > transactions.id, note: 'links a refund to its original expense']
-  status transaction_status_enum [not null, default: 'active', note: 'sole removal flag, updated in place — no deleted_at (DATABASE.md Decision C)']
+  status transaction_status_enum [not null, default: 'pending_confirmation', note: 'sole removal/lifecycle flag, updated in place — no deleted_at (DATABASE.md Decision C)']
+  confidence decimal(4,3) [note: 'blended extraction confidence (EXPENSE_PROCESSING.md); populated for extractions that went through confidence scoring, stays on the row permanently; null only for manual/API-created or split-bill-finalized transactions']
   created_at timestamp [not null, default: `now()`]
   updated_at timestamp [not null, default: `now()`]
 
@@ -315,6 +317,7 @@ Table transactions {
     (user_id, transaction_date) [name: 'idx_transactions_user_date']
     (user_id, merchant_id) [name: 'idx_transactions_user_merchant']
     (user_id, category_id) [name: 'idx_transactions_user_category']
+    (user_id) [name: 'idx_transactions_active', note: 'partial index WHERE status = active — DBML has no native partial-index syntax, see schema.sql for the real definition']
   }
 }
 
