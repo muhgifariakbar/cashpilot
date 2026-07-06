@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Enum, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import Enum, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -19,6 +19,7 @@ class SyncOutbox(Base, UUIDPKMixin, TimestampMixin):
     sheets_sync worker consumes."""
 
     __tablename__ = "sync_outbox"
+    __table_args__ = (Index("idx_sync_outbox_status", "status", "created_at"),)
 
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
     entity_type: Mapped[str] = mapped_column(SyncEntityType, nullable=False)
