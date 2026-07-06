@@ -30,3 +30,17 @@ class InvalidCurrencyError(DomainError):
 
 class SplitBillSelectionEmptyError(DomainError):
     pass
+
+
+class CategoryNotFoundError(DomainError):
+    pass
+
+
+class DuplicateCategoryNameError(DomainError):
+    pass
+
+
+class CategoryOperationNotAllowedError(DomainError):
+    """Raised for a mutation that would corrupt shared state: renaming/merging
+    away a system-default category (user_id is None, shared by every user), or
+    merging a category into itself."""
